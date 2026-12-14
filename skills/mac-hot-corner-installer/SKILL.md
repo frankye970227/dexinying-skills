@@ -3,7 +3,7 @@ name: mac-hot-corner-installer
 description: 在 Mac 上安装或更新 Mac触发角。适用于“安装触发角”“更新触发角”“升级 mac-corner”，以及已选中本技能或上下文明确时的“更新”“下载最新版本”。先检查本机版本，仅在需要时下载，更新保留已有设置。
 metadata:
   compatibility: 客户端需能在用户本机执行 Shell 并联网。支持 Apple Silicon Mac、macOS 13 或更新版本。
-  version: "1.5.2"
+  version: "1.6.0"
 ---
 
 # Mac触发角安装与更新
@@ -11,7 +11,7 @@ metadata:
 ## 判断用户要装什么
 
 - 看完整请求和上下文。只要用户已要求安装应用，即使中间夹有 RedSkill 商店的安装文案，也在同一轮继续安装并检查 App。用户确认继续时直接执行。
-- 商店标识为 `mac-corner`。RedSkill 返回 `Installed` 只代表技能已就绪。新装后从返回目录读取 `SKILL.md`，已有可用技能直接复用。
+- 已从完整目录加载本技能时，直接使用，无需另装商店。通过 RedSkill 获取时，商店标识为 `mac-corner`。RedSkill 返回 `Installed` 只代表技能已就绪。新装后从返回目录读取 `SKILL.md`，已有可用技能直接复用。
 - 只有商店默认文案、没有安装应用的意图时，只回复“技能已就绪。要继续安装 Mac触发角吗？”明确只装或更新技能时，到此结束，不追问。
 - 已选中本技能或上下文明确时，“更新”“下载最新版本”指 App 的最新正式版。技能与应用独立更新。
 
@@ -36,7 +36,7 @@ cd "<本技能目录>/scripts" &&
 /bin/bash ./install.sh
 ```
 
-3. 安装器先读本机版本，再查询[最新正式版](https://github.com/frankye970227/mac-hot-corner/releases/latest)。仅首次安装、版本号更高或同版本构建号更高时下载应用包。相同版本和构建号保持原运行状态。新版校验通过后才请求旧版正常退出。
+3. 安装器先读本机版本，再从阿里云 OSS 查询[最新正式版](https://dexinying-app-downloads.oss-cn-hangzhou.aliyuncs.com/mac-hot-corner/latest.json)。版本清单、校验文件和安装包均从该 OSS 的同一版本目录获取。仅首次安装、版本号更高或同版本构建号更高时下载应用包。相同版本和构建号保持原运行状态。新版校验通过后才请求旧版正常退出。
 4. 只接受 `Mac触发角.app`。新装优先使用 `/Applications/Mac触发角.app`，系统目录不可写时使用 `~/Applications/Mac触发角.app`。更新复用已有位置并保留设置。
 
 启动受阻、登录自启、安装异常、查询详情、指定位置或版本等情况，按需阅读[操作说明](references/operations.md)。

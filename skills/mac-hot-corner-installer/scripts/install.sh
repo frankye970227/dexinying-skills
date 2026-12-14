@@ -1,8 +1,8 @@
 #!/bin/bash
-# Verified GitHub release installation using only tools included with macOS.
+# Verified OSS release installation using only tools included with macOS.
 set -euo pipefail
 
-REPOSITORY=frankye970227/mac-hot-corner
+OSS_ROOT=https://dexinying-app-downloads.oss-cn-hangzhou.aliyuncs.com/mac-hot-corner
 ASSET=MacHotCorner-macos-arm64.zip
 MANIFEST=app-release.json
 BUNDLE_ID=org.dexinying.MacHotCorner
@@ -30,7 +30,7 @@ die() { printf 'Mac触发角：%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<EOF
 用法：bash "$0" [选项]
-  --version v...         指定同一份 GitHub Release；默认最新正式版
+  --version v...         指定 OSS 上的版本标签，默认最新正式版
   --allow-preview        正式版不存在时允许查询最新已发布预览版；也可配合 --version
   --destination /绝对路径/Mac触发角.app
                         默认系统 Applications；不可写时使用用户 Applications
@@ -38,8 +38,8 @@ usage() {
   --check               仅检查本机安装与运行状态，不联网、不改文件
   --help                显示帮助
 
-支持 Apple Silicon、macOS 13+。仅从 frankye970227/mac-hot-corner
-的 GitHub Releases 获取同版 ZIP、app-release.json 和 SHA256SUMS。
+支持 Apple Silicon、macOS 13+。仅从阿里云 OSS 的同一版本目录
+获取 ZIP、app-release.json 和 SHA256SUMS。
 先比较版本号和构建号。已是最新版时不下载应用包，也不改变运行状态。
 已有标准位置副本会复用，不会静默安装第二份或退回旧版本。
 仅在新版校验通过且需要替换时请求目标 App 正常退出，无法退出就保留原版。
@@ -214,7 +214,7 @@ case "$(uname -m)" in
 esac
 SYSTEM_VERSION="$(sw_vers -productVersion)"
 valid_macos "$SYSTEM_VERSION" && [ "${SYSTEM_VERSION%%.*}" -ge 13 ] || die '需要 macOS 13 或更新版本。'
-for command in curl plutil shasum tar unzip zipinfo codesign spctl file pgrep osascript open ditto mktemp stat; do
+for command in curl cmp plutil shasum tar unzip zipinfo codesign spctl file pgrep osascript open ditto mktemp stat; do
     command -v "$command" >/dev/null 2>&1 || die "缺少系统工具：$command"
 done
 
@@ -307,91 +307,51 @@ if [ -z "$EXISTING_VERSION" ] && app_running; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mac-hot-corner-download.XXXXXX")"
-download() {
-    curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-        --tlsv1.2 --retry 2 --connect-timeout 15 --max-time 300 --output "$2" "$1"
-}
-fetch_release_json() {
-    local status
-    if ! status="$(curl -q --location --silent --show-error --proto '=https' --proto-redir '=https' \
-        --tlsv1.2 --retry 2 --connect-timeout 15 --max-time 300 --write-out '%{http_code}' --output "$2" "$1")"; then
-        die 'Release 查询网络失败；不会切换版本或回退预览版。'
+# Use fixed OSS paths only. A redirect must not change the download source.
+fetch_oss() {
+    local key="$1" output="$2" status timeout=30
+    if [ "${key##*/}" = "$ASSET" ]; then timeout=300; fi
+    if ! status="$(curl -q --silent --show-error --proto '=https' --tlsv1.2 \
+        --retry 2 --connect-timeout 10 --max-time "$timeout" --write-out '%{http_code}' \
+        --output "$output" "$OSS_ROOT/$key")"; then
+        die "无法从 OSS 下载 ${key}，请检查网络后重试。"
     fi
     case "$status" in
-        200) plutil -convert xml1 -o /dev/null "$2" >/dev/null 2>&1 || die 'Release 查询返回损坏数据；不会切换版本。' ;;
+        200) [ -s "$output" ] || die "OSS 返回空文件：$key" ;;
         404) return 1 ;;
-        *) die "Release 查询返回 HTTP ${status}；不会切换版本或回退预览版。" ;;
+        *) die "OSS 请求 $key 返回 HTTP ${status}，已停止安装。" ;;
     esac
 }
-latest_preview_tag() {
-    local page count index draft preview tag published best_tag='' best_published='' complete=0
-    # shortcut: fail closed after 1000 listed releases; raise this bound if the release history reaches it.
-    for ((page=1; page<=10; page++)); do
-        fetch_release_json "https://api.github.com/repos/$REPOSITORY/releases?per_page=100&page=$page" "$WORK/page-raw.json" \
-            || die '无法读取完整 Release 列表；不会改选旧版本。'
-        { printf '{"items":'; cat "$WORK/page-raw.json"; printf '}\n'; } > "$WORK/page.json"
-        count="$(plutil -extract items raw -expect array -o - "$WORK/page.json" 2>/dev/null)" \
-            || die 'Release 列表格式无效；不会改选旧版本。'
-        valid_number "$count" && [ "$count" -le 100 ] || die 'Release 列表页大小无效。'
-        for ((index=0; index<count; index++)); do
-            draft="$(plutil -extract "items.$index.draft" raw -expect bool -o - "$WORK/page.json" 2>/dev/null)" \
-                || die 'Release 列表缺少草稿状态。'
-            preview="$(plutil -extract "items.$index.prerelease" raw -expect bool -o - "$WORK/page.json" 2>/dev/null)" \
-                || die 'Release 列表缺少预览状态。'
-            [ "$draft" = false ] && [ "$preview" = true ] || continue
-            tag="$(plutil -extract "items.$index.tag_name" raw -expect string -o - "$WORK/page.json" 2>/dev/null)" \
-                || die '预览版缺少 Release tag。'
-            published="$(plutil -extract "items.$index.published_at" raw -expect string -o - "$WORK/page.json" 2>/dev/null)" \
-                || die '预览版缺少发布时间。'
-            valid_tag "$tag" && [[ "$published" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-                || die '预览版 tag 或发布时间无效。'
-            if [ -z "$best_tag" ] || [[ "$published" > "$best_published" ]]; then
-                best_tag="$tag"; best_published="$published"
-            fi
-        done
-        if [ "$count" -lt 100 ]; then complete=1; break; fi
-    done
-    [ "$complete" = 1 ] || die 'Release 列表超过本次查询上限，无法确认最新预览版；未选择旧版本。'
-    [ -n "$best_tag" ] || die '当前没有已发布的预览版。'
-    printf '%s\n' "$best_tag"
-}
-ENDPOINT="https://api.github.com/repos/$REPOSITORY/releases/latest"
-if [ -n "$VERSION" ]; then ENDPOINT="https://api.github.com/repos/$REPOSITORY/releases/tags/$VERSION"; fi
-if ! fetch_release_json "$ENDPOINT" "$WORK/release.json"; then
-    if [ -n "$VERSION" ]; then die "指定 Release $VERSION 不存在；不会自动回退其他版本。"; fi
-    [ "$ALLOW_PREVIEW" = 1 ] || die '当前无可用稳定版；未授权预览版，不会自动选择预览版。'
-    VERSION="$(latest_preview_tag)" || die '无法确认最新预览版；安装已停止。'
-    fetch_release_json "https://api.github.com/repos/$REPOSITORY/releases/tags/$VERSION" "$WORK/release.json" \
-        || die "选定的预览版 $VERSION 已不可用；不会自动改选其他版本。"
+
+if [ -n "$VERSION" ]; then
+    TAG="$VERSION"
+else
+    CHANNEL=stable
+    if ! fetch_oss latest.json "$WORK/latest.json"; then
+        [ "$ALLOW_PREVIEW" = 1 ] || die 'OSS 上没有可用的正式版，未授权预览版。'
+        CHANNEL=preview
+        fetch_oss latest-preview.json "$WORK/latest.json" || die 'OSS 上没有可用的预览版。'
+    fi
+    [ "$(plutil -extract channel raw -expect string -o - "$WORK/latest.json" 2>/dev/null)" = "$CHANNEL" ] \
+        || die 'OSS 最新版本清单损坏或渠道不符。'
+    TAG="$(plutil -extract tag raw -expect string -o - "$WORK/latest.json" 2>/dev/null)" || die 'OSS 最新版本清单缺少版本标签。'
+    valid_tag "$TAG" || die 'OSS 版本标签无效。'
 fi
-release_value() { plutil -extract "$1" raw -expect "$2" -o - "$WORK/release.json" 2>/dev/null; }
-TAG="$(release_value tag_name string)" || die '无法解析 Release tag。'
-valid_tag "$TAG" || die 'Release tag 不安全。'
-[ -z "$VERSION" ] || [ "$TAG" = "$VERSION" ] || die '返回的 Release 与指定版本不一致。'
-[ "$(release_value draft bool)" = false ] || die 'Release 是草稿或状态缺失。'
-PREVIEW="$(release_value prerelease bool)" || die 'Release 缺少正式/预览状态。'
-case "$PREVIEW" in
-    false) CHANNEL=stable ;;
-    true) [ "$ALLOW_PREVIEW" = 1 ] && [ -n "$VERSION" ] || die '预览版需要同时指定 --version 与 --allow-preview；不会静默回退。'; CHANNEL=preview ;;
-    *) die 'Release 发布状态无效。' ;;
-esac
-COUNT="$(release_value assets array)" || die 'Release 缺少附件列表。'
-valid_number "$COUNT" && [ "$COUNT" -le 1000 ] || die 'Release 附件列表无效。'
-APP_MATCHES=0; MANIFEST_MATCHES=0; SUM_MATCHES=0
-for ((INDEX=0; INDEX<COUNT; INDEX++)); do
-    NAME="$(release_value "assets.$INDEX.name" string)" || die 'Release 附件名称无效。'
-    case "$NAME" in "$ASSET"|"$MANIFEST"|SHA256SUMS)
-        [ "$(release_value "assets.$INDEX.state" string)" = uploaded ] || die "必需附件尚未上传完成：$NAME"
-        [ "$(release_value "assets.$INDEX.browser_download_url" string)" = "https://github.com/$REPOSITORY/releases/download/$TAG/$NAME" ] \
-            || die "必需附件地址不属于本次 Release：$NAME"
-        case "$NAME" in "$ASSET") APP_MATCHES=$((APP_MATCHES + 1)) ;; "$MANIFEST") MANIFEST_MATCHES=$((MANIFEST_MATCHES + 1)) ;; SHA256SUMS) SUM_MATCHES=$((SUM_MATCHES + 1)) ;; esac
-        ;;
+BASE="releases/$TAG"
+fetch_oss "$BASE/$MANIFEST" "$WORK/$MANIFEST" || die "OSS 缺少 $TAG 的版本清单。"
+manifest_value() { plutil -extract "$1" raw -expect "$2" -o - "$WORK/$MANIFEST" 2>/dev/null; }
+if [ -z "$VERSION" ]; then
+    # The publisher copies the immutable release manifest to latest.json last.
+    cmp -s "$WORK/latest.json" "$WORK/$MANIFEST" || die 'OSS 最新清单与对应版本清单不一致，请稍后重试。'
+else
+    CHANNEL="$(manifest_value channel string)" || die 'OSS 版本清单缺少发布渠道。'
+    case "$CHANNEL" in
+        stable) ;;
+        preview) [ "$ALLOW_PREVIEW" = 1 ] || die '指定预览版还需 --allow-preview。' ;;
+        *) die 'OSS 版本清单的发布渠道无效。' ;;
     esac
-done
-[ "$APP_MATCHES" = 1 ] && [ "$MANIFEST_MATCHES" = 1 ] && [ "$SUM_MATCHES" = 1 ] \
-    || die 'Release 必须恰有一份 ZIP、app-release.json 与 SHA256SUMS；不会回退旧版本。'
-BASE="https://github.com/$REPOSITORY/releases/download/$TAG"
-for asset in "$MANIFEST" SHA256SUMS; do download "$BASE/$asset" "$WORK/$asset"; done
+fi
+fetch_oss "$BASE/SHA256SUMS" "$WORK/SHA256SUMS" || die "OSS 缺少 $TAG 的校验文件。"
 expected_hash() {
     awk -v asset="$1" '
         ($2 == asset || $2 == "*" asset) {
@@ -409,7 +369,6 @@ verify_hash() {
 MANIFEST_SHA="$(expected_hash "$MANIFEST")"
 ZIP_SHA="$(expected_hash "$ASSET")"
 verify_hash "$MANIFEST" "$MANIFEST_SHA"
-manifest_value() { plutil -extract "$1" raw -expect "$2" -o - "$WORK/$MANIFEST" 2>/dev/null; }
 [ "$(manifest_value schema_version integer)" = 1 ] && [ "$(manifest_value tag string)" = "$TAG" ] \
     && [ "$(manifest_value channel string)" = "$CHANNEL" ] || die 'manifest 版本、tag 或渠道不匹配。'
 [ "$(manifest_value app.bundle_id string)" = "$BUNDLE_ID" ] \
@@ -512,7 +471,7 @@ OWNS_LOCK=1
 printf '%s\n' "$$" > "$LOCK/pid"
 # Another installer may have finished while we fetched the release metadata.
 require_upgrade
-download "$BASE/$ASSET" "$WORK/$ASSET"
+fetch_oss "$BASE/$ASSET" "$WORK/$ASSET" || die "OSS 缺少 $TAG 的安装包。"
 verify_hash "$ASSET" "$ZIP_SHA"
 
 # macOS unzip -Z can corrupt UTF-8 names when listing the central directory.
